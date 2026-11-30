@@ -19,6 +19,7 @@ GAME_FROZEN, LAUNCHER_FROZEN = range(2)
 NO_SLICE, HEATING, HOT, COLD = range(4)
 # Seconds from request creation, at normal pace and at maximum pressure.
 REQUEST_BUDGETS = {CRASH: (40, 30), ENERGY: (55, 45), PIZZA: (70, 60)}
+EASY, MEDIUM, HARD = range(3)
 SCENE_STATIONS = (
     *((index, tag, 86.0, 84.0) for index, tag in enumerate(PC_TAGS)),
     (RECEPTION, RECEPTION_TAG, 126.0, 66.0),
@@ -61,7 +62,7 @@ UPGRADES = (AIR_CONDITIONER, BENCH, REPAIR_KIT, PARTITIONS, PAYMENT_TERMINAL)
 DESK_ARRAYS = ("DeskState", "Patience", "Temper", "NextRequest", "Departure", "Calmed", "WasTilting",
                "RequestRemaining", "RequestRate", "RequestVariant", "RecoveryStage", "RestartUntil")
 LINE_ARRAYS = ("LineMood", "LineWait")
-INT_DEFAULTS = dict(ShiftNo=1, Phase=0, Rating=5, Cash=0, Lost=0, Served=0, Goal=2200,
+INT_DEFAULTS = dict(Difficulty=MEDIUM, ShiftNo=1, Phase=0, Rating=5, Cash=0, Lost=0, Served=0, Goal=2200,
                     Places=6, Step=0, NextArrival=0, ArrivalNo=0, Guest=0, HeldItem=0,
                     Focus=-1, HoldFocus=-1, ServerDown=0, OrderRoll=0, Bank=0, Spent=0)
 INT_DEFAULTS.update({upgrade.member + suffix: 0 for upgrade in UPGRADES for suffix in ("", "AtStart")})
@@ -88,11 +89,16 @@ def rand(g, a, b):
     return g.math("RandomIntegerInRange", Min=a, Max=b)
 
 
+def by_difficulty(g, easy, medium, hard):
+    level = g.get("Difficulty")
+    return g.choose(g.eq(level, EASY), easy, g.choose(g.eq(level, HARD), hard, medium))
+
+
 def request_budget(g, state, *, minimum=False):
     budget = 1
     for kind, durations in REQUEST_BUDGETS.items():
         budget = g.choose(g.eq(state, kind), durations[minimum], budget)
-    return budget
+    return budget if minimum else g.add(budget, by_difficulty(g, 10, 0, -5))
 
 
 def reset_shift(g):
@@ -102,7 +108,8 @@ def reset_shift(g):
                "Guest": 0, "HeldItem": 0, "Focus": -1, "HoldFocus": -1,
                "ServerDown": 0, "ActionDone": False, "HoldTime": 0.0,
                "PlayerX": 211.0, "PlayerY": 317.0,
-               "Places": g.add(night, 5), "Goal": g.add(1300, g.mul(night, 900))}
+               "Places": g.add(night, 5),
+               "Goal": g.mul(g.add(260, g.mul(night, 180)), by_difficulty(g, 4, 5, 6))}
     for member, value in presets.items():
         g.set(member, value)
     for upgrade in UPGRADES:
@@ -198,6 +205,8 @@ def spawn_guest(g):
     g.guard(g.negate(g.lt(step, g.get("NextArrival"))))
     extra = g.both(g.gt(step, 1220), g.lt(step, 2850))
     gap = g.sub(g.choose(extra, 235, 355), g.mul(night, 34))
+    gentle_peak = g.both(extra, g.both(g.eq(night, 3), g.eq(g.get("Difficulty"), EASY)))
+    gap = g.choose(gentle_peak, 170, gap)
     g.set("NextArrival", g.add(step, gap))
     g.guard(g.eq(g.arr("LineMood", 1), 0))
     g.set("ArrivalNo", g.add(g.get("ArrivalNo"), 1))
@@ -205,7 +214,8 @@ def spawn_guest(g):
     # Set the timer first because writing the mood changes which slot is empty.
     slot = g.choose(g.eq(g.arr("LineMood", 0), 0), 0, 1)
     extra_wait = g.mul(upgrade_effect(g, BENCH), 10)
-    g.store("LineWait", slot, g.add(g.choose(calm, 300, 240), extra_wait))
+    base_wait = g.choose(calm, by_difficulty(g, 400, 300, 250), by_difficulty(g, 320, 240, 200))
+    g.store("LineWait", slot, g.add(base_wait, extra_wait))
     g.call("SpawnGuestModel", Slot=slot)
     g.store("LineMood", slot, g.choose(calm, CALM, NERVOUS))
     g.invoke("GameplayStatics.PlaySound2D", Sound=BELL_PATH + ".S_DoorBell",

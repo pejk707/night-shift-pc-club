@@ -1,16 +1,20 @@
 """Connect the imported CommonUI menus to Night Shift and draw settings and shift results."""
 
 from blueprint_graph import ARRAY, SYSTEM
-from club_rules import NO_SERVICE_PANEL, max_int, player_pawn
+from club_guide import GUIDE
+from club_rules import EASY, HARD, MEDIUM, NO_SERVICE_PANEL, max_int, min_int, player_pawn
 from club_screen import (
     AMBER, BLUE, CARD, INSET, MUTED, PINK, RAIL, TEAL, WHITE, as_real, color_when, keycap,
-    modal_surface, progress_bar, rect, rgb, surface, text, words,
+    modal_surface, progress_bar, rect, rgb, scale, surface, text, words,
 )
 
 MAIN, PAUSE, SETTINGS, CONTROLS, CONFIRM, RESULTS = range(1, 7)
+DIFFICULTY, GUIDE_SCREEN = 7, 8
 PLAY, RESUME, OPTIONS, HELP, QUIT, GO_MAIN, BACK, CONFIRM_MAIN, NEXT_SHIFT = range(1, 10)
 WINDOW, QUALITY, VSYNC, FPS = range(10, 14)
-MENU_INT_DEFAULTS = dict(ClubMenu=0, MenuReturn=MAIN)
+PICK_EASY, PICK_MEDIUM, PICK_HARD = range(14, 17)
+GUIDE_PREVIOUS, GUIDE_NEXT, GUIDE_START = range(17, 20)
+MENU_INT_DEFAULTS = dict(ClubMenu=0, MenuReturn=MAIN, GuidePage=0, GuideFurthest=0)
 ACTOR = "/Script/Engine.Actor"
 UMG = "/Script/UMG."
 KIT_COMMANDS = {
@@ -22,6 +26,21 @@ SETTINGS_ROWS = ((WINDOW, "Режим окна"), (QUALITY, "Качество г
                  (VSYNC, "Вертикальная синхронизация"), (FPS, "Ограничение FPS"))
 SETTINGS_BOXES = tuple((716, 215 + index * 61, 205, 42) for index in range(len(SETTINGS_ROWS)))
 BACK_BOX = (254, 490, 150, 40)
+GUIDE_BACK_BOX = (158, 549, 182, 40)
+GUIDE_PREV_BOX = (379, 549, 132, 40)
+GUIDE_NEXT_BOX = (527, 549, 132, 40)
+GUIDE_START_BOX = (824, 549, 217, 46)
+DIFFICULTY_ROWS = (
+    (EASY, PICK_EASY, "One", "Лёгкий", "Больше времени на заказы. План ниже на 20%.", TEAL),
+    (MEDIUM, PICK_MEDIUM, "Two", "Средний", "Темп и план выручки из версии 0.9.", BLUE),
+    (HARD, PICK_HARD, "Three", "Сложный", "Гости быстрее теряют терпение. План выше на 20%.", PINK),
+)
+
+
+def difficulty_box(level):
+    return (500, 224 + 82 * level, 650, 68)
+
+
 CONFIRM_BOX = (630, 365, 185, 49)
 CONFIRM_BACK_BOX = (375, 365, 180, 49)
 RESULT_NEXT_BOX = (343, 474, 280, 52)
@@ -99,8 +118,29 @@ def return_to_main(g):
 def menu_action(g):
     choice = g.get("Choice")
     screen = g.get("ClubMenu")
-    for action, function in ((PLAY, "ContinueGame"), (NEXT_SHIFT, "ContinueGame"),
-                             (RESUME, "CloseClubMenu"), (CONFIRM_MAIN, "ReturnToMainMenu")):
+    other = g.branch(g.eq(choice, PLAY))
+    g.guard(g.eq(screen, MAIN))
+    g.call("ShowClubMenu", Screen=DIFFICULTY)
+    g.resume(other)
+    other = g.branch(g.eq(choice, NEXT_SHIFT))
+    g.guard(g.eq(screen, RESULTS))
+    continuing = g.branch(g.eq(g.get("Phase"), 4))
+    g.call("ShowClubMenu", Screen=DIFFICULTY)
+    g.resume(continuing)
+    g.call("ContinueGame")
+    g.resume(other)
+    for level, action, *_ in DIFFICULTY_ROWS:
+        other = g.branch(g.eq(choice, action))
+        g.guard(g.eq(screen, DIFFICULTY))
+        g.set("Difficulty", level)
+        g.set("GuidePage", 0)
+        g.set("GuideFurthest", 0)
+        g.call("ShowClubMenu", Screen=GUIDE_SCREEN)
+        g.resume(other)
+    other = g.branch(g.eq(screen, GUIDE_SCREEN))
+    g.call("GuideAction", Choice=choice)
+    g.resume(other)
+    for action, function in ((RESUME, "CloseClubMenu"), (CONFIRM_MAIN, "ReturnToMainMenu")):
         other = g.branch(g.eq(choice, action))
         g.call(function)
         g.resume(other)
@@ -116,6 +156,9 @@ def menu_action(g):
     g.call("ReturnToMainMenu")
     g.resume(other)
     other = g.branch(g.eq(choice, BACK))
+    other_page = g.branch(g.eq(screen, DIFFICULTY))
+    g.call("ShowClubMenu", Screen=g.choose(g.eq(g.get("Phase"), 4), RESULTS, MAIN))
+    g.resume(other_page)
     next_page = g.choose(g.eq(screen, CONFIRM), PAUSE, g.get("MenuReturn"))
     g.call("ShowClubMenu", Screen=next_page)
     g.resume(other)
@@ -139,6 +182,22 @@ def input_action(g, action, bounds, keyboard=None):
     other = g.branch(requested)
     g.call("ClubMenuAction", Choice=action)
     g.resume(other)
+
+
+def guide_action(g):
+    choice = g.get("Choice")
+    other = g.branch(g.eq(choice, BACK))
+    g.call("ShowClubMenu", Screen=DIFFICULTY)
+    g.resume(other)
+    other = g.branch(g.eq(choice, GUIDE_PREVIOUS))
+    g.set("GuidePage", max_int(g, 0, g.sub(g.get("GuidePage"), 1)))
+    g.resume(other)
+    other = g.branch(g.eq(choice, GUIDE_NEXT))
+    g.set("GuidePage", min_int(g, len(GUIDE) - 1, g.add(g.get("GuidePage"), 1)))
+    g.set("GuideFurthest", max_int(g, g.get("GuidePage"), g.get("GuideFurthest")))
+    g.resume(other)
+    g.guard(g.both(g.eq(choice, GUIDE_START), g.eq(g.get("GuideFurthest"), len(GUIDE) - 1)))
+    g.call("ContinueGame")
 
 
 def menu_input(g):
@@ -166,6 +225,17 @@ def menu_input(g):
     g.resume(other)
     other = g.branch(back)
     g.call("ClubMenuAction", Choice=BACK)
+    g.resume(other)
+    other = g.branch(g.eq(screen, GUIDE_SCREEN))
+    input_action(g, GUIDE_PREVIOUS, GUIDE_PREV_BOX, "Left")
+    input_action(g, GUIDE_NEXT, GUIDE_NEXT_BOX, "Right")
+    input_action(g, GUIDE_START, GUIDE_START_BOX, "Enter")
+    input_action(g, BACK, GUIDE_BACK_BOX)
+    g.resume(other)
+    other = g.branch(g.eq(screen, DIFFICULTY))
+    for level, action, key, *_ in DIFFICULTY_ROWS:
+        input_action(g, action, difficulty_box(level), key)
+    input_action(g, BACK, BACK_BOX)
     g.resume(other)
     other = g.branch(g.eq(screen, CONFIRM))
     input_action(g, CONFIRM_MAIN, CONFIRM_BOX)
@@ -258,6 +328,52 @@ def draw_settings(g):
     text(g, "Изменения сохраняются автоматически", 520, 482, 0.97, MUTED)
 
 
+def draw_difficulty(g):
+    modal_surface(g, 137, 88, 726, 449, BLUE)
+    text(g, "Выбери сложность", 177, 109, 2.05)
+    text(g, "Один режим на все три смены", 179, 151, 1.10, MUTED)
+    for level, _, _, title, detail, accent in DIFFICULTY_ROWS:
+        box = difficulty_box(level)
+        _, y, width, height = box
+        hover = input_hit(g, box)
+        surface(g, 175, y - 34, width, height, stroke=color_when(g, hover, accent, RAIL), face=INSET)
+        rect(g, 176, y - 33, 4, 66, accent)
+        keycap(g, str(level + 1), 195, y - 10, tint=accent)
+        text(g, title, 237, y - 25, 1.48, accent)
+        text(g, detail, 238, y + 3, 1.04, MUTED)
+    button(g, BACK_BOX, "Назад", accent=BLUE)
+
+
+def draw_guide(g):
+    modal_surface(g, 47, 29, 906, 561, BLUE)
+    page = g.get("GuidePage")
+    text(g, "Памятка администратора", 69, 46, 1.02, MUTED)
+    text(g, g.append(g.string(g.add(page, 1)), " из ", str(len(GUIDE))), 853, 45, 1.13, BLUE)
+    button(g, GUIDE_BACK_BOX, "К сложности")
+    for box, label, enabled in (
+        (GUIDE_PREV_BOX, "← Назад", g.gt(page, 0)),
+        (GUIDE_NEXT_BOX, "Далее →", g.lt(page, len(GUIDE) - 1)),
+        (GUIDE_START_BOX, "Начать смену", g.eq(g.get("GuideFurthest"), len(GUIDE) - 1)),
+    ):
+        x, y, width, height = box
+        hover = g.both(enabled, input_hit(g, box))
+        stroke = color_when(g, hover, WHITE, color_when(g, enabled, TEAL, RAIL))
+        surface(g, x - width/2, y - height/2, width, height, stroke=stroke, face=INSET)
+        text(g, label, x - width/2 + 15, y - 10, 1.12, color_when(g, enabled, WHITE, MUTED))
+    # Each branch draws only its own image and caption.
+    for index, (asset, title, lines) in enumerate(GUIDE):
+        other = g.branch(g.eq(page, index))
+        text(g, title, 68, 68, 2.05)
+        path = "/Game/NightShift/Art/Guide/T_Guide_" + asset
+        g.invoke("HUD.DrawTextureSimple", Texture=path + ".T_Guide_" + asset,
+                 ScreenX=g.add(g.get("OriginX"), scale(g, 68), True),
+                 ScreenY=g.add(g.get("OriginY"), scale(g, 116), True),
+                 Scale=g.div(g.get("UiScale"), 2.0, True), bScalePosition=False)
+        for line_no, line in enumerate(lines):
+            text(g, line, 70, 396 + line_no * 24, 1.12)
+        g.resume(other)
+
+
 def draw_controls(g):
     modal_surface(g, 205, 108, 590, 423, BLUE)
     text(g, "Управление", 245, 128, 2.05)
@@ -315,7 +431,8 @@ def draw_results(g):
 def draw_menu(g):
     screen = g.get("ClubMenu")
     for mode, writer in ((SETTINGS, "DrawClubSettings"), (CONTROLS, "DrawClubControls"),
-                         (CONFIRM, "DrawClubConfirm"), (RESULTS, "DrawClubResults")):
+                         (CONFIRM, "DrawClubConfirm"), (RESULTS, "DrawClubResults"),
+                         (DIFFICULTY, "DrawDifficulty"), (GUIDE_SCREEN, "DrawClubGuide")):
         other = g.branch(g.eq(screen, mode))
         g.call(writer)
         g.resume(other)
@@ -333,5 +450,6 @@ MENU_GRAPHS = (
     ("SaveClubSettings", save_settings, ()),
     ("DrawClubMenu", draw_menu, ()), ("DrawClubSettings", draw_settings, ()),
     ("DrawClubControls", draw_controls, ()), ("DrawClubConfirm", draw_confirm, ()),
-    ("DrawClubResults", draw_results, ()),
+    ("DrawClubResults", draw_results, ()), ("DrawDifficulty", draw_difficulty, ()),
+    ("GuideAction", guide_action, (("Choice", "int"),)), ("DrawClubGuide", draw_guide, ()),
 )
